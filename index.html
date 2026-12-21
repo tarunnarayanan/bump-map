@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brampton Bump Map</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1769e0">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1c2430;--mut:#6a7686;--bd:#dde2e8;--ac:#1769e0;--ok:#1a9a55;--bad:#d93a3a;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1b222b;--tx:#e8edf3;--mut:#93a0b0;--bd:#2c3642;--ac:#5a9bff;--ok:#3ecf85;--bad:#ff6b6b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:560px;margin:0 auto;padding:16px}
+h1{font-size:1.3rem;margin:4px 0 2px}
+p.sub{margin:0 0 14px;color:var(--mut);font-size:.9rem}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:14px}
+.card h2{font-size:1rem;margin:0 0 10px}
+button{font:inherit;border:0;border-radius:12px;padding:14px;width:100%;background:var(--ac);color:#fff;font-weight:600}
+button.stop{background:var(--bad)}
+button.alt{background:var(--bg);color:var(--tx);border:1px solid var(--bd);padding:10px;font-weight:500}
+.row{display:flex;gap:10px}
+.stat{flex:1;text-align:center;background:var(--bg);border-radius:10px;padding:8px 4px}
+.stat b{display:block;font-size:1.25rem}
+.stat span{font-size:.75rem;color:var(--mut)}
+.bar{height:10px;border-radius:5px;background:var(--bg);overflow:hidden;margin:10px 0 4px}
+.bar i{display:block;height:100%;width:0;background:var(--ok);transition:width .1s}
+.note{font-size:.82rem;color:var(--mut);margin:8px 0 0}
+canvas{width:100%;height:300px;background:var(--bg);border-radius:10px;display:block}
+select{font:inherit;padding:6px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx)}
+ol{padding-left:20px;margin:8px 0 0}
+li{margin-bottom:8px;font-size:.92rem}
+a{color:var(--ac)}
+.legend{display:flex;gap:12px;font-size:.78rem;color:var(--mut);margin-top:8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px}
+</style>
+</head>
+<body>
+<main>
+<h1>Brampton Bump Map</h1>
+<p class="sub">Mount your phone in the car, tap Start, and drive as usual.</p>
+
+<div class="card">
+  <button id="go">Start recording</button>
+  <div class="row" style="margin-top:12px">
+    <div class="stat"><b id="sSpeed">–</b><span>km/h</span></div>
+    <div class="stat"><b id="sEv">0</b><span>bumps this drive</span></div>
+    <div class="stat"><b id="sGps">off</b><span>GPS</span></div>
+  </div>
+  <div class="bar"><i id="lvl"></i></div>
+  <div class="note" id="status">Not recording. When you tap Start, allow Location and Motion if the browser asks.</div>
+</div>
+
+<div class="card">
+  <h2>Map of all saved drives</h2>
+  <div style="margin-bottom:10px;font-size:.9rem">Show spots hit by at least
+    <select id="minD"><option value="1">1 drive</option><option value="2">2 drives</option><option value="3">3 drives</option><option value="5">5 drives</option></select>
+  </div>
+  <canvas id="map" width="600" height="600"></canvas>
+  <div class="legend"><span><i style="background:#e6b800"></i>rough</span><span><i style="background:#f07a1a"></i>bad</span><span><i style="background:#d93a3a"></i>very bad</span></div>
+  <div class="note" id="mapNote"></div>
+</div>
+
+<div class="card">
+  <h2>Worst spots</h2>
+  <ol id="top"></ol>
+</div>
+
+<div class="card">
+  <h2>Your data</h2>
+  <div class="note" style="margin:0 0 10px" id="count"></div>
+  <div class="row">
+    <button class="alt" id="exp">Export</button>
+    <button class="alt" id="imp">Import</button>
+    <button class="alt" id="clr">Clear</button>
+  </div>
+  <input type="file" id="file" accept=".json,application/json" multiple hidden>
+  <div class="note">Drives are saved on this phone only. To combine phones, export on one and import on the other.</div>
+</div>
+</main>
+
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)};
+var KEY="bm_trips",ID="bm_id";
+function load(k,d){try{var v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}}
+function store(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}}
+var driver=load(ID,null);
+if(!driver){driver=Math.random().toString(36).slice(2,10);store(ID,driver)}
+var trips=load(KEY,[]);
+var cur=null,rec=false,pos=null,watchId=null,wake=null,mh=null,saveT=null;
+var g=null,sumSq=0,n=0,peak=0,winT=0;
+
+function persist(){if(!store(KEY,trips))$("status").textContent="Phone storage is full. Export and clear some data."}
+function upsert(){
+  if(!cur)return;
+  var i=trips.findIndex(function(t){return t.id===cur.id});
+  if(i<0)trips.push(cur);else trips[i]=cur;
+  persist();
+}
+
+function onMotion(e){
+  var a=e.accelerationIncludingGravity;
+  if(!a||a.x==null)return;
+  if(!g)g={x:a.x,y:a.y,z:a.z};
+  g.x+=0.02*(a.x-g.x);g.y+=0.02*(a.y-g.y);g.z+=0.02*(a.z-g.z);
+  var gm=Math.sqrt(g.x*g.x+g.y*g.y+g.z*g.z)||9.8;
+  var v=((a.x-g.x)*g.x+(a.y-g.y)*g.y+(a.z-g.z)*g.z)/gm;
+  sumSq+=v*v;n++;
+  if(Math.abs(v)>peak)peak=Math.abs(v);
+  $("lvl").style.width=Math.min(100,Math.abs(v)*14)+"%";
+  var now=Date.now();
+  if(!winT)winT=now;
+  if(now-winT>=2000){
+    var rms=Math.sqrt(sumSq/Math.max(n,1));
+    if(pos&&pos.sp!=null&&pos.sp>=4&&(rms>=0.8||peak>=3)){
+      cur.ev.push({t:now,la:+pos.la.toFixed(5),lo:+pos.lo.toFixed(5),sp:+pos.sp.toFixed(1),r:+rms.toFixed(2),pk:+peak.toFixed(1)});
+      $("sEv").textContent=cur.ev.length;draw();
+    }
+    sumSq=0;n=0;peak=0;winT=now;
+  }
+}
+
+function start(){
+  /* Ask for motion and location straight from the tap, before anything else. */
+  var motionReq=null;
+  if(typeof DeviceMotionEvent!=="undefined"&&typeof DeviceMotionEvent.requestPermission==="function"){
+    motionReq=DeviceMotionEvent.requestPermission();
+  }
+  if(!navigator.geolocation){$("status").textContent="This browser has no location access.";return}
+  cur={id:driver+"_"+Date.now(),d:driver,t0:Date.now(),ev:[]};
+  g=null;sumSq=0;n=0;peak=0;winT=0;pos=null;
+  $("sEv").textContent="0";
+  $("sGps").textContent="waiting";
+  watchId=navigator.geolocation.watchPosition(function(p){
+    var c=p.coords;pos={la:c.latitude,lo:c.longitude,sp:c.speed};
+    $("sGps").textContent="on";
+    $("sSpeed").textContent=c.speed!=null?Math.round(c.speed*3.6):"–";
+  },function(err){
+    $("sGps").textContent="off";
+    $("status").textContent="Location problem: "+err.message+". Allow location for this site in your browser settings, then try again.";
+  },{enableHighAccuracy:true,maximumAge:1000,timeout:20000});
+  rec=true;$("go").textContent="Stop recording";$("go").className="stop";
+  $("status").textContent="Recording. Keep the screen on and the phone firmly mounted. Only bumps at 15 km/h or faster are logged.";
+  var begin=function(){
+    var got=false;
+    mh=function(e){got=true;onMotion(e)};
+    window.addEventListener("devicemotion",mh);
+    setTimeout(function(){if(rec&&!got)$("status").textContent="No motion data is arriving. Check that Motion access is allowed for this site."},4000);
+  };
+  if(motionReq){motionReq.then(function(r){if(r==="granted")begin();else{$("status").textContent="Motion access was declined. Allow it in the browser settings and try again.";stop(true)}}).catch(function(){begin()})}
+  else begin();
+  if(navigator.wakeLock)navigator.wakeLock.request("screen").then(function(w){wake=w}).catch(function(){});
+  saveT=setInterval(upsert,15000);
+}
+function stop(quiet){
+  rec=false;
+  if(watchId!=null){navigator.geolocation.clearWatch(watchId);watchId=null}
+  clearInterval(saveT);
+  if(mh){window.removeEventListener("devicemotion",mh);mh=null}
+  try{if(wake)wake.release()}catch(e){}
+  if(cur&&cur.ev.length)upsert();
+  $("go").textContent="Start recording";$("go").className="";
+  $("sGps").textContent="off";$("lvl").style.width="0";
+  if(!quiet)$("status").textContent="Saved. "+(cur?cur.ev.length:0)+" bumps logged on this drive.";
+  cur=null;draw();
+}
+$("go").onclick=function(){rec?stop():start()};
+
+function cells(minD){
+  var all=trips.slice();
+  if(cur&&!all.some(function(t){return t.id===cur.id}))all.push(cur);
+  var m={};
+  all.forEach(function(t){(t.ev||[]).forEach(function(e){
+    var k=Math.round(e.la/0.0005)+"_"+Math.round(e.lo/0.0007);
+    var c=m[k]||(m[k]={la:0,lo:0,n:0,s:0,d:{}});
+    var sp=Math.min(30,Math.max(5,e.sp));
+    c.la+=e.la;c.lo+=e.lo;c.n++;c.s+=e.r/(sp/16.7);c.d[t.id]=1;
+  })});
+  return Object.keys(m).map(function(k){var c=m[k];return{la:c.la/c.n,lo:c.lo/c.n,n:c.n,k:Object.keys(c.d).length,sc:c.s/c.n}})
+    .filter(function(c){return c.k>=minD});
+}
+function col(s){return s>=2?"#d93a3a":s>=1.3?"#f07a1a":"#e6b800"}
+function draw(){
+  var nEv=trips.reduce(function(a,t){return a+(t.ev||[]).length},0);
+  $("count").textContent=trips.length+" drive"+(trips.length===1?"":"s")+" saved on this phone, "+nEv+" bumps in total.";
+  var minD=+$("minD").value,cs=cells(minD),cv=$("map"),x=cv.getContext("2d");
+  x.clearRect(0,0,cv.width,cv.height);
+  x.strokeStyle=getComputedStyle(document.body).getPropertyValue("--bd")||"#ccc";x.lineWidth=1;
+  for(var i=1;i<6;i++){x.beginPath();x.moveTo(i*100,0);x.lineTo(i*100,600);x.stroke();x.beginPath();x.moveTo(0,i*100);x.lineTo(600,i*100);x.stroke()}
+  var top=$("top");top.innerHTML="";
+  if(!cs.length){$("mapNote").textContent="No bumps to show yet. Record a drive, or lower the drive filter.";return}
+  var la0=1e9,la1=-1e9,lo0=1e9,lo1=-1e9;
+  cs.forEach(function(c){la0=Math.min(la0,c.la);la1=Math.max(la1,c.la);lo0=Math.min(lo0,c.lo);lo1=Math.max(lo1,c.lo)});
+  var kx=Math.cos(la0*Math.PI/180),w=Math.max((lo1-lo0)*kx,0.002),h=Math.max(la1-la0,0.002);
+  var sc=520/Math.max(w,h);
+  cs.forEach(function(c){
+    var px=40+((c.lo-lo0)*kx)*sc,py=560-(c.la-la0)*sc;
+    x.beginPath();x.arc(px,py,7+Math.min(c.n,10),0,6.283);
+    x.fillStyle=col(c.sc);x.globalAlpha=.8;x.fill();x.globalAlpha=1;
+  });
+  $("mapNote").textContent=cs.length+" spot"+(cs.length===1?"":"s")+" shown. North is up. Use the links below to see each spot on a real map.";
+  cs.sort(function(a,b){return b.sc*Math.min(b.k,5)-a.sc*Math.min(a.k,5)});
+  cs.slice(0,5).forEach(function(c){
+    var li=document.createElement("li");
+    li.appendChild(document.createTextNode(c.n+" hit"+(c.n===1?"":"s")+" over "+c.k+" drive"+(c.k===1?"":"s")+", roughness "+c.sc.toFixed(1)+" · "));
+    var a=document.createElement("a");a.textContent="open in Maps";a.target="_blank";a.rel="noopener";
+    a.href="https://www.google.com/maps?q="+c.la.toFixed(5)+","+c.lo.toFixed(5);
+    li.appendChild(a);top.appendChild(li);
+  });
+}
+$("minD").onchange=draw;
+
+/* export / import / clear */
+$("exp").onclick=function(){
+  if(!trips.length){alert("Nothing to export yet.");return}
+  var b=new Blob([JSON.stringify({v:1,trips:trips})],{type:"application/json"});
+  var a=document.createElement("a");a.href=URL.createObjectURL(b);
+  a.download="bump-data-"+new Date().toISOString().slice(0,10)+".json";
+  document.body.appendChild(a);a.click();a.remove();
+};
+$("imp").onclick=function(){$("file").click()};
+$("file").onchange=function(){
+  var files=Array.prototype.slice.call(this.files),added=0,left=files.length;
+  if(!left)return;
+  files.forEach(function(f){
+    var r=new FileReader();
+    r.onload=function(){
+      try{var d=JSON.parse(r.result);(d.trips||[]).forEach(function(t){
+        if(t&&t.id&&Array.isArray(t.ev)&&!trips.some(function(x){return x.id===t.id})){trips.push(t);added++}
+      })}catch(e){}
+      if(--left===0){persist();draw();$("status").textContent="Imported "+added+" new drive"+(added===1?"":"s")+"."}
+    };
+    r.readAsText(f);
+  });
+  this.value="";
+};
+$("clr").onclick=function(){
+  if(confirm("Delete all drives saved on this phone? Export first if you want a copy.")){trips=[];persist();draw()}
+};
+draw();
+})();
+</script>
+</body>
+</html>
